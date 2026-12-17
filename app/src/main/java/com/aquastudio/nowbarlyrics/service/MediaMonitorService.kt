@@ -2,6 +2,7 @@ package com.aquastudio.nowbarlyrics.service
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -27,7 +28,11 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
+
     private var currentTrackKey: String = ""
+    private var currentTitle: String = ""
+    private var currentArtist: String = ""
+    private var currentAlbumArt: Bitmap? = null
     private var currentTrackFallback: String = ""
     private var currentLyrics: List<LyricLine> = emptyList()
     private var syncJob: Job? = null
@@ -57,7 +62,6 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
             val controllers = mediaSessionManager?.getActiveSessions(component).orEmpty()
             attachBestController(controllers)
         } catch (_: SecurityException) {
-            // Permission not granted yet
         }
     }
 
@@ -100,25 +104,52 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         activeController = null
     }
 
+    private fun extractAlbumArt(metadata: MediaMetadata?): Bitmap? {
+        val raw = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: return null
+        return try {
+            Bitmap.createScaledBitmap(raw, 96, 96, true)
+        } catch (_: Exception) {
+            raw
+        }
+    }
+
     private fun handleMetadata(metadata: MediaMetadata?) {
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty().trim()
         if (title.isEmpty()) {
             currentTrackKey = ""
+            currentTitle = ""
+            currentArtist = ""
+            currentAlbumArt = null
             currentLyrics = emptyList()
             LyricsStateBus.clear()
             return
         }
 
         val trackKey = "$artist|$title"
-        if (trackKey == currentTrackKey) return
+        val art = extractAlbumArt(metadata)
+        if (art != null) {
+            currentAlbumArt = art
+        }
+
+        if (trackKey == currentTrackKey) {
+            val cur = LyricsStateBus.state.value
+            if (cur.albumArt == null && currentAlbumArt != null) {
+                emitState(cur.displayText, cur.isPlaying)
+            }
+            return
+        }
 
         currentTrackKey = trackKey
+        currentTitle = title
+        currentArtist = artist
         currentTrackFallback = if (artist.isNotEmpty()) "$title · $artist" else title
         currentLyrics = emptyList()
 
         val playing = activeController?.playbackState?.state == PlaybackState.STATE_PLAYING
-        LyricsStateBus.update(currentTrackFallback, isPlaying = playing)
+        emitState(currentTrackFallback, playing)
 
         scope.launch {
             val fetched = LrcRepository.fetchSyncedLyrics(title, artist)
@@ -127,6 +158,18 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
                 refreshSyncLoop()
             }
         }
+    }
+
+    private fun emitState(text: String, isPlaying: Boolean) {
+        LyricsStateBus.update(
+            text = text,
+            isPlaying = isPlaying,
+            hasActiveMedia = true,
+            isPreview = false,
+            title = currentTitle,
+            artist = currentArtist,
+            albumArt = currentAlbumArt
+        )
     }
 
     private fun refreshSyncLoop() {
@@ -142,7 +185,7 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
                 currentTrackFallback
             }
             if (text.isNotEmpty()) {
-                LyricsStateBus.update(text, isPlaying = false)
+                emitState(text, false)
             }
             return
         }
@@ -162,9 +205,9 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
                 }
 
                 if (line.isNotEmpty()) {
-                    LyricsStateBus.update(line, isPlaying = true)
+                    emitState(line, true)
                 }
-                delay(300L)
+                delay(250L)
             }
         }
     }
