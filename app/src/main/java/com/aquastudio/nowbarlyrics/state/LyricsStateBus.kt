@@ -1,6 +1,7 @@
 package com.aquastudio.nowbarlyrics.state
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,30 @@ object LyricsStateBus {
     val state: StateFlow<NowBarState> = _state.asStateFlow()
 
     var mediaControlHandler: MediaControlHandler? = null
+
+    @Volatile
+    private var lastNativeLyricTimeMs: Long = 0L
+
+    fun isNativeLyricActive(timeoutMs: Long = 5000L): Boolean {
+        return lastNativeLyricTimeMs > 0L &&
+            (SystemClock.elapsedRealtime() - lastNativeLyricTimeMs) < timeoutMs
+    }
+
+    fun clearNativeLyric() {
+        lastNativeLyricTimeMs = 0L
+    }
+
+    fun updateNativeLyric(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        lastNativeLyricTimeMs = SystemClock.elapsedRealtime()
+        val cur = _state.value
+        _state.value = cur.copy(
+            displayText = clean,
+            hasActiveMedia = true,
+            isPreview = false
+        )
+    }
 
     fun update(
         text: String,
@@ -42,6 +67,7 @@ object LyricsStateBus {
     }
 
     fun clear() {
+        lastNativeLyricTimeMs = 0L
         _state.value = NowBarState()
     }
 }
