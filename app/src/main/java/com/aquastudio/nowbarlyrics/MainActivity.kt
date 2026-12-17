@@ -32,8 +32,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNotifAccessStatus: TextView
     private lateinit var tvAccessibilityStatus: TextView
 
-    private val runtimePermLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
     ) { _ ->
         startNowBarService()
     }
@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
                     return@setOnCheckedChangeListener
                 }
                 prefs.isEnabled = true
-                ensureRuntimePermissionsAndStart()
+                ensureNotificationPermAndStart()
             } else {
                 prefs.isEnabled = false
                 stopNowBarService()
@@ -116,22 +116,24 @@ class MainActivity : AppCompatActivity() {
                 prefs.isEnabled = true
                 switchEnable.isChecked = true
             }
-            ensureRuntimePermissionsAndStart()
+            ensureNotificationPermAndStart()
             LyricsStateBus.update(
-                text = "♪ 預覽歌詞：可拖曳位置，點擊展開控制列 ♪",
+                text = "♪ AquaNowBar v3.0 動態島已就緒 ♪",
+                subText = "點擊膠囊展開控制與單曲對拍微調",
                 isPlaying = true,
                 hasActiveMedia = true,
-                isPreview = true
+                isPreview = true,
+                progressPermille = 450
             )
         }
 
         val tvYOffset = findViewById<TextView>(R.id.tvYOffsetLabel)
         val seekYOffset = findViewById<SeekBar>(R.id.seekYOffset)
         seekYOffset.progress = prefs.yOffsetDp
-        tvYOffset.text = "垂直偏移（避開挖孔用）：${prefs.yOffsetDp} dp"
+        tvYOffset.text = "垂直偏移（對齊挖孔用）：${prefs.yOffsetDp} dp"
         seekYOffset.setOnSeekBarChangeListener(simpleSeekListener { value ->
             prefs.yOffsetDp = value
-            tvYOffset.text = "垂直偏移（避開挖孔用）：$value dp"
+            tvYOffset.text = "垂直偏移（對齊挖孔用）：$value dp"
             notifyOverlayRefresh()
         })
 
@@ -172,7 +174,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val hasAccessibility = isAccessibilityEnabled()
-        tvAccessibilityStatus.text = if (hasAccessibility) "已開啟 ✓" else "未開啟（YT Music 原生歌詞必開）"
+        tvAccessibilityStatus.text = if (hasAccessibility) "已開啟 ✓" else "未開啟（YT / YT Music 原生歌詞必開）"
         tvAccessibilityStatus.setTextColor(
             ContextCompat.getColor(
                 this,
@@ -197,22 +199,12 @@ class MainActivity : AppCompatActivity() {
         return enabled.contains(flat)
     }
 
-    private fun ensureRuntimePermissionsAndStart() {
-        val needed = mutableListOf<String>()
+    private fun ensureNotificationPermAndStart() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-
-        if (needed.isNotEmpty()) {
-            runtimePermLauncher.launch(needed.toTypedArray())
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             startNowBarService()
         }
