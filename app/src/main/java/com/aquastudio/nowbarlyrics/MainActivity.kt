@@ -32,8 +32,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNotifAccessStatus: TextView
     private lateinit var tvAccessibilityStatus: TextView
 
-    private val notifPermLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    private val runtimePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         startNowBarService()
     }
@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
                     return@setOnCheckedChangeListener
                 }
                 prefs.isEnabled = true
-                ensureNotificationPermissionAndStart()
+                ensureRuntimePermissionsAndStart()
             } else {
                 prefs.isEnabled = false
                 stopNowBarService()
@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.isEnabled = true
                 switchEnable.isChecked = true
             }
-            ensureNotificationPermissionAndStart()
+            ensureRuntimePermissionsAndStart()
             LyricsStateBus.update(
                 text = "♪ 預覽歌詞：可拖曳位置，點擊展開控制列 ♪",
                 isPlaying = true,
@@ -172,7 +172,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val hasAccessibility = isAccessibilityEnabled()
-        tvAccessibilityStatus.text = if (hasAccessibility) "已開啟 ✓" else "未開啟（可略過）"
+        tvAccessibilityStatus.text = if (hasAccessibility) "已開啟 ✓" else "未開啟（YT Music 原生歌詞必開）"
         tvAccessibilityStatus.setTextColor(
             ContextCompat.getColor(
                 this,
@@ -197,12 +197,22 @@ class MainActivity : AppCompatActivity() {
         return enabled.contains(flat)
     }
 
-    private fun ensureNotificationPermissionAndStart() {
+    private fun ensureRuntimePermissionsAndStart() {
+        val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+
+        if (needed.isNotEmpty()) {
+            runtimePermLauncher.launch(needed.toTypedArray())
         } else {
             startNowBarService()
         }
