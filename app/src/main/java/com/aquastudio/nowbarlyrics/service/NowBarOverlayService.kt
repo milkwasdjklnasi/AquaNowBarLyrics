@@ -29,7 +29,6 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.aquastudio.nowbarlyrics.MainActivity
 import com.aquastudio.nowbarlyrics.R
@@ -68,13 +67,7 @@ class NowBarOverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = AppPrefs(this)
-        try {
-            startAsForeground()
-        } catch (e: Throwable) {
-            showError("前景服務失敗", e)
-            stopSelf()
-            return
-        }
+        startAsForeground()
         attachOverlayIfAllowed()
         observeLyricsState()
     }
@@ -109,11 +102,6 @@ class NowBarOverlayService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun showError(stage: String, e: Throwable) {
-        val msg = "$stage: ${e.javaClass.simpleName} - ${e.message}"
-        Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
-    }
 
     private fun startAsForeground() {
         val channelId = "aqua_nowbar_service"
@@ -157,7 +145,6 @@ class NowBarOverlayService : Service() {
 
     private fun attachOverlayIfAllowed() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(applicationContext, "尚未開啟懸浮視窗權限", Toast.LENGTH_SHORT).show()
             stopSelf()
             return
         }
@@ -231,8 +218,7 @@ class NowBarOverlayService : Service() {
             windowManager.addView(view, params)
             applyVisualPreferences()
             updateVisibilityForOrientation(resources.configuration.orientation)
-        } catch (e: Throwable) {
-            showError("懸浮視窗失敗", e)
+        } catch (_: Exception) {
             stopSelf()
         }
     }
