@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AquaNowBarLyrics</string>
+    <string name="notification_listener_label">AquaNowBar 媒體歌詞監聽</string>
+    <string name="accessibility_service_label">AquaNowBar 備援歌詞擷取</string>
+    <string name="accessibility_service_description">僅於常見音樂播放器內運作，當線上同步歌詞查無結果時作為備援抓取畫面文字。已做節流與白名單限制以節省電力。</string>
+</resources>
