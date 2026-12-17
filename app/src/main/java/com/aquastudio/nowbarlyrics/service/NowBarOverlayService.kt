@@ -9,19 +9,27 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.aquastudio.nowbarlyrics.MainActivity
 import com.aquastudio.nowbarlyrics.R
@@ -29,8 +37,10 @@ import com.aquastudio.nowbarlyrics.prefs.AppPrefs
 import com.aquastudio.nowbarlyrics.state.LyricsStateBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -41,20 +51,30 @@ class NowBarOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var prefs: AppPrefs
 
-    private var overlayView: View? = null
+    private var overlayView: ViewGroup? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var ivAlbumArt: ImageView? = null
     private var tvLyric: TextView? = null
+    private var tvTrackInfo: TextView? = null
     private var layoutControls: LinearLayout? = null
     private var btnPlayPause: ImageButton? = null
 
     private var safeCutoutTopPx: Int = 0
     private var isExpanded = false
+    private var lastDisplayedText = ""
+    private var autoCollapseJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = AppPrefs(this)
-        startAsForeground()
+        try {
+            startAsForeground()
+        } catch (e: Throwable) {
+            showError("前景服務失敗", e)
+            stopSelf()
+            return
+        }
         attachOverlayIfAllowed()
         observeLyricsState()
     }
@@ -67,7 +87,7 @@ class NowBarOverlayService : Service() {
                 return START_NOT_STICKY
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -76,6 +96,7 @@ class NowBarOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        autoCollapseJob?.cancel()
         scope.cancel()
         overlayView?.let {
             try {
@@ -88,6 +109,11 @@ class NowBarOverlayService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun showError(stage: String, e: Throwable) {
+        val msg = "$stage: ${e.javaClass.simpleName} - ${e.message}"
+        Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
+    }
 
     private fun startAsForeground() {
         val channelId = "aqua_nowbar_service"
@@ -131,63 +157,107 @@ class NowBarOverlayService : Service() {
 
     private fun attachOverlayIfAllowed() {
         if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(applicationContext, "尚未開啟懸浮視窗權限", Toast.LENGTH_SHORT).show()
             stopSelf()
             return
         }
 
-        val view = LayoutInflater.from(this).inflate(R.layout.view_now_bar, null)
-        overlayView = view
-        tvLyric = view.findViewById(R.id.tvLyricLine)
-        layoutControls = view.findViewById(R.id.layoutControls)
-        btnPlayPause = view.findViewById(R.id.btnPlayPause)
+        try {
+            val themedContext = ContextThemeWrapper(this, R.style.Theme_AquaNowBar)
+            val view = LayoutInflater.from(themedContext).inflate(R.layout.view_now_bar, null) as ViewGroup
+            overlayView = view
+            ivAlbumArt = view.findViewById(R.id.ivAlbumArt)
+            tvLyric = view.findViewById(R.id.tvLyricLine)
+            tvTrackInfo = view.findViewById(R.id.tvTrackInfo)
+            layoutControls = view.findViewById(R.id.layoutControls)
+            btnPlayPause = view.findViewById(R.id.btnPlayPause)
 
-        tvLyric?.isSelected = true
+            tvLyric?.isSelected = true
 
-        view.findViewById<ImageButton>(R.id.btnPrev).setOnClickListener {
-            LyricsStateBus.mediaControlHandler?.onPrevious()
-        }
-        view.findViewById<ImageButton>(R.id.btnNext).setOnClickListener {
-            LyricsStateBus.mediaControlHandler?.onNext()
-        }
-        btnPlayPause?.setOnClickListener {
-            LyricsStateBus.mediaControlHandler?.onPlayPause()
-        }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dpToPx(prefs.yOffsetDp)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            ivAlbumArt?.apply {
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, v.width, v.height, dpToPx(6).toFloat())
+                    }
+                }
             }
-        }
-        layoutParams = params
 
-        view.setOnApplyWindowInsetsListener { _, insets ->
-            val cutoutTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                insets.displayCutout?.safeInsetTop ?: 0
-            } else {
-                0
+            view.findViewById<ImageButton>(R.id.btnPrev).setOnClickListener {
+                LyricsStateBus.mediaControlHandler?.onPrevious()
+                scheduleAutoCollapse()
             }
-            if (cutoutTop != safeCutoutTopPx) {
-                safeCutoutTopPx = cutoutTop
-                applyVisualPreferences()
+            view.findViewById<ImageButton>(R.id.btnNext).setOnClickListener {
+                LyricsStateBus.mediaControlHandler?.onNext()
+                scheduleAutoCollapse()
             }
-            insets
-        }
+            btnPlayPause?.setOnClickListener {
+                LyricsStateBus.mediaControlHandler?.onPlayPause()
+                scheduleAutoCollapse()
+            }
 
-        setupTouchAndDrag(view, params)
-        windowManager.addView(view, params)
-        applyVisualPreferences()
-        updateVisibilityForOrientation(resources.configuration.orientation)
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = dpToPx(prefs.yOffsetDp)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            layoutParams = params
+
+            view.setOnApplyWindowInsetsListener { _, insets ->
+                val cutoutTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    insets.displayCutout?.safeInsetTop ?: 0
+                } else {
+                    0
+                }
+                if (cutoutTop != safeCutoutTopPx) {
+                    safeCutoutTopPx = cutoutTop
+                    applyVisualPreferences()
+                }
+                insets
+            }
+
+            setupTouchAndDrag(view, params)
+            windowManager.addView(view, params)
+            applyVisualPreferences()
+            updateVisibilityForOrientation(resources.configuration.orientation)
+        } catch (e: Throwable) {
+            showError("懸浮視窗失敗", e)
+            stopSelf()
+        }
+    }
+
+    private fun setExpanded(expand: Boolean) {
+        if (isExpanded == expand) return
+        isExpanded = expand
+        overlayView?.let { root ->
+            val transition = AutoTransition().apply { duration = 200L }
+            TransitionManager.beginDelayedTransition(root, transition)
+        }
+        layoutControls?.visibility = if (expand) View.VISIBLE else View.GONE
+        if (expand) {
+            scheduleAutoCollapse()
+        } else {
+            autoCollapseJob?.cancel()
+        }
+    }
+
+    private fun scheduleAutoCollapse() {
+        autoCollapseJob?.cancel()
+        autoCollapseJob = scope.launch {
+            delay(4000L)
+            setExpanded(false)
+        }
     }
 
     private fun setupTouchAndDrag(view: View, params: WindowManager.LayoutParams) {
@@ -223,8 +293,10 @@ class NowBarOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!isDragging) {
-                        isExpanded = !isExpanded
-                        layoutControls?.visibility = if (isExpanded) View.VISIBLE else View.GONE
+                        setExpanded(!isExpanded)
+                    } else {
+                        val newOffsetPx = (params.y - safeCutoutTopPx).coerceAtLeast(0)
+                        prefs.yOffsetDp = pxToDp(newOffsetPx).coerceIn(0, 120)
                     }
                     true
                 }
@@ -249,7 +321,29 @@ class NowBarOverlayService : Service() {
                 }
 
                 view.visibility = View.VISIBLE
-                tvLyric?.text = state.displayText
+
+                if (state.displayText != lastDisplayedText) {
+                    lastDisplayedText = state.displayText
+                    tvLyric?.animate()?.cancel()
+                    tvLyric?.alpha = 0.25f
+                    tvLyric?.text = state.displayText
+                    tvLyric?.animate()?.alpha(1f)?.setDuration(180L)?.start()
+                }
+
+                if (state.albumArt != null) {
+                    ivAlbumArt?.setImageBitmap(state.albumArt)
+                } else {
+                    ivAlbumArt?.setImageResource(R.drawable.ic_stat_lyrics)
+                }
+
+                val infoText = when {
+                    state.title.isNotEmpty() && state.artist.isNotEmpty() -> "${state.title} · ${state.artist}"
+                    state.title.isNotEmpty() -> state.title
+                    else -> ""
+                }
+                tvTrackInfo?.text = infoText
+                tvTrackInfo?.visibility = if (infoText.isNotEmpty()) View.VISIBLE else View.GONE
+
                 btnPlayPause?.setImageResource(
                     if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
                 )
@@ -284,6 +378,10 @@ class NowBarOverlayService : Service() {
             dp.toFloat(),
             resources.displayMetrics
         ).toInt()
+    }
+
+    private fun pxToDp(px: Int): Int {
+        return (px / resources.displayMetrics.density).toInt()
     }
 
     companion object {
