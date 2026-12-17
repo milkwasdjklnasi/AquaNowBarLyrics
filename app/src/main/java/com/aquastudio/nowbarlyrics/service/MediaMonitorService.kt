@@ -28,17 +28,20 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
-    private lateinit var speakerRecognizer: SpeakerLyricRecognizer
 
     private var currentTrackKey: String = ""
     private var currentTitle: String = ""
     private var currentArtist: String = ""
+    private var currentDurationMs: Long = 0L
     private var currentAlbumArt: Bitmap? = null
     private var currentTrackFallback: String = ""
     private var currentLyrics: List<LyricLine> = emptyList()
-    private var lastRecognizedText: String = ""
-    private var lastRecognizedTimeMs: Long = 0L
+    private var currentOffsetMs: Long = DEFAULT_OFFSET_MS
     private var syncJob: Job? = null
+
+    private val offsetPrefs by lazy {
+        getSharedPreferences("aqua_track_offsets", Context.MODE_PRIVATE)
+    }
 
     private val sessionsChangedListener =
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -52,18 +55,6 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             refreshSyncLoop()
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-        speakerRecognizer = SpeakerLyricRecognizer(this) { text ->
-            lastRecognizedText = text
-            lastRecognizedTimeMs = SystemClock.elapsedRealtime()
-            val playing = activeController?.playbackState?.state == PlaybackState.STATE_PLAYING
-            if (playing && !LyricsStateBus.isNativeLyricActive()) {
-                emitState("🎙 $text", true)
-            }
         }
     }
 
@@ -81,7 +72,6 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
     }
 
     override fun onListenerDisconnected() {
-        speakerRecognizer.stop()
         detachController()
         try {
             mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
@@ -92,7 +82,6 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
     }
 
     override fun onDestroy() {
-        speakerRecognizer.stop()
         detachController()
         scope.cancel()
         super.onDestroy()
@@ -117,7 +106,6 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
 
     private fun detachController() {
         syncJob?.cancel()
-        speakerRecognizer.stop()
         activeController?.unregisterCallback(controllerCallback)
         activeController = null
     }
@@ -139,13 +127,12 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
 
         if (title.isEmpty()) {
-            speakerRecognizer.stop()
             currentTrackKey = ""
             currentTitle = ""
             currentArtist = ""
+            currentDurationMs = 0L
             currentAlbumArt = null
             currentLyrics = emptyList()
-            lastRecognizedText = ""
             LyricsStateBus.clear()
             return
         }
@@ -159,22 +146,22 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         if (trackKey == currentTrackKey) {
             val cur = LyricsStateBus.state.value
             if (cur.albumArt == null && currentAlbumArt != null) {
-                emitState(cur.displayText, cur.isPlaying)
+                emitState(cur.displayText, cur.subText, cur.isPlaying, cur.progressPermille)
             }
             return
         }
 
         LyricsStateBus.clearNativeLyric()
-        lastRecognizedText = ""
-        lastRecognizedTimeMs = 0L
         currentTrackKey = trackKey
         currentTitle = title
         currentArtist = artist
+        currentDurationMs = durationMs
         currentTrackFallback = if (artist.isNotEmpty()) "$title · $artist" else title
         currentLyrics = emptyList()
+        currentOffsetMs = offsetPrefs.getLong(trackKey, DEFAULT_OFFSET_MS)
 
         val playing = activeController?.playbackState?.state == PlaybackState.STATE_PLAYING
-        emitState(currentTrackFallback, playing)
+        emitState(currentTrackFallback, "", playing, 0)
 
         scope.launch {
             val fetched = LrcRepository.fetchSyncedLyrics(title, artist, durationMs)
@@ -185,21 +172,48 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         }
     }
 
-    private fun emitState(text: String, isPlaying: Boolean) {
-        val displayText = if (LyricsStateBus.isNativeLyricActive()) {
+    private fun splitBilingual(rawLine: String): Pair<String, String> {
+        val idx = rawLine.indexOf(LrcRepository.BILINGUAL_DELIMITER)
+        return if (idx >= 0) {
+            val main = rawLine.substring(0, idx).trim()
+            val sub = rawLine.substring(idx + LrcRepository.BILINGUAL_DELIMITER.length).trim()
+            main to sub
+        } else {
+            rawLine to ""
+        }
+    }
+
+    private fun emitState(
+        text: String,
+        subText: String,
+        isPlaying: Boolean,
+        progressPermille: Int
+    ) {
+        val nativeActive = LyricsStateBus.isNativeLyricActive()
+        val finalMain = if (nativeActive) {
             LyricsStateBus.state.value.displayText.ifBlank { text }
         } else {
             text
         }
+        val finalSub = if (nativeActive) "" else subText
+
         LyricsStateBus.update(
-            text = displayText,
+            text = finalMain,
+            subText = finalSub,
             isPlaying = isPlaying,
             hasActiveMedia = true,
             isPreview = false,
             title = currentTitle,
             artist = currentArtist,
-            albumArt = currentAlbumArt
+            albumArt = currentAlbumArt,
+            progressPermille = progressPermille,
+            offsetMs = currentOffsetMs
         )
+    }
+
+    private fun computeProgressPermille(posMs: Long): Int {
+        if (currentDurationMs <= 0L) return 0
+        return ((posMs.coerceAtLeast(0L) * 1000L) / currentDurationMs).toInt().coerceIn(0, 1000)
     }
 
     private fun refreshSyncLoop() {
@@ -209,15 +223,16 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         val isPlaying = state?.state == PlaybackState.STATE_PLAYING
 
         if (!isPlaying) {
-            speakerRecognizer.stop()
-            val adjustedPos = ((state?.position ?: 0L) - AUDIO_LATENCY_OFFSET_MS).coerceAtLeast(0L)
-            val text = if (currentLyrics.isNotEmpty() && state != null) {
+            val rawPos = state?.position ?: 0L
+            val adjustedPos = (rawPos + currentOffsetMs).coerceAtLeast(0L)
+            val rawLine = if (currentLyrics.isNotEmpty() && state != null) {
                 LrcParser.findLineAt(currentLyrics, adjustedPos) ?: currentTrackFallback
             } else {
                 currentTrackFallback
             }
-            if (text.isNotEmpty()) {
-                emitState(text, false)
+            val (main, sub) = splitBilingual(rawLine)
+            if (main.isNotEmpty()) {
+                emitState(main, sub, false, computeProgressPermille(rawPos))
             }
             return
         }
@@ -225,43 +240,23 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         syncJob = scope.launch {
             while (isActive) {
                 val pb = activeController?.playbackState ?: break
-                if (pb.state != PlaybackState.STATE_PLAYING) {
-                    speakerRecognizer.stop()
-                    break
-                }
+                if (pb.state != PlaybackState.STATE_PLAYING) break
 
-                val useSpeakerRec = !LyricsStateBus.isNativeLyricActive() &&
-                    speakerRecognizer.isSpeakerOutputActive() &&
-                    speakerRecognizer.hasRecordPermission()
+                val elapsed = SystemClock.elapsedRealtime() - pb.lastPositionUpdateTime
+                val rawPos = (pb.position + (elapsed * pb.playbackSpeed).toLong()).coerceAtLeast(0L)
+                val adjustedPos = (rawPos + currentOffsetMs).coerceAtLeast(0L)
 
-                if (useSpeakerRec) {
-                    speakerRecognizer.start()
-                    val recFresh = lastRecognizedText.isNotEmpty() &&
-                        (SystemClock.elapsedRealtime() - lastRecognizedTimeMs) < 6000L
-                    if (recFresh) {
-                        emitState("🎙 $lastRecognizedText", true)
-                    } else if (currentTrackFallback.isNotEmpty()) {
-                        emitState("🎙 辨識中 · $currentTrackFallback", true)
-                    }
+                val rawLine = if (currentLyrics.isNotEmpty()) {
+                    LrcParser.findLineAt(currentLyrics, adjustedPos) ?: currentTrackFallback
                 } else {
-                    speakerRecognizer.stop()
-                    val elapsed = SystemClock.elapsedRealtime() - pb.lastPositionUpdateTime
-                    val estimatedPos = (
-                        pb.position + (elapsed * pb.playbackSpeed).toLong() - AUDIO_LATENCY_OFFSET_MS
-                    ).coerceAtLeast(0L)
-
-                    val line = if (currentLyrics.isNotEmpty()) {
-                        LrcParser.findLineAt(currentLyrics, estimatedPos) ?: currentTrackFallback
-                    } else {
-                        currentTrackFallback
-                    }
-
-                    if (line.isNotEmpty()) {
-                        emitState(line, true)
-                    }
+                    currentTrackFallback
                 }
+                val (main, sub) = splitBilingual(rawLine)
 
-                delay(250L)
+                if (main.isNotEmpty()) {
+                    emitState(main, sub, true, computeProgressPermille(rawPos))
+                }
+                delay(180L)
             }
         }
     }
@@ -284,7 +279,23 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         activeController?.transportControls?.skipToPrevious()
     }
 
+    override fun onAdjustOffset(deltaMs: Long) {
+        currentOffsetMs = (currentOffsetMs + deltaMs).coerceIn(-20_000L, 20_000L)
+        if (currentTrackKey.isNotEmpty()) {
+            offsetPrefs.edit().putLong(currentTrackKey, currentOffsetMs).apply()
+        }
+        refreshSyncLoop()
+    }
+
+    override fun onResetOffset() {
+        currentOffsetMs = DEFAULT_OFFSET_MS
+        if (currentTrackKey.isNotEmpty()) {
+            offsetPrefs.edit().remove(currentTrackKey).apply()
+        }
+        refreshSyncLoop()
+    }
+
     companion object {
-        private const val AUDIO_LATENCY_OFFSET_MS = 350L
+        private const val DEFAULT_OFFSET_MS = -350L
     }
 }
