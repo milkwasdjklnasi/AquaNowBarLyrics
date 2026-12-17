@@ -27,11 +27,11 @@
 
         <TextView
             android:id="@+id/tvLyricLine"
-            android:layout_width="wrap_content"
+            android:layout_width="210dp"
             android:layout_height="wrap_content"
             android:ellipsize="marquee"
+            android:gravity="center_vertical"
             android:marqueeRepeatLimit="marquee_forever"
-            android:maxWidth="230dp"
             android:singleLine="true"
             android:text="AquaNowBar 已就緒"
             android:textColor="@color/aqua_text_primary"
@@ -51,11 +51,11 @@
 
         <TextView
             android:id="@+id/tvTrackInfo"
-            android:layout_width="wrap_content"
+            android:layout_width="220dp"
             android:layout_height="wrap_content"
             android:layout_marginBottom="4dp"
             android:ellipsize="end"
-            android:maxWidth="220dp"
+            android:gravity="center"
             android:singleLine="true"
             android:text=""
             android:textColor="@color/aqua_text_secondary"
