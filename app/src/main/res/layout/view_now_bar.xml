@@ -4,7 +4,7 @@
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_nowbar_pill"
-    android:elevation="8dp"
+    android:elevation="10dp"
     android:gravity="center_vertical"
     android:orientation="vertical"
     android:paddingHorizontal="12dp"
@@ -18,40 +18,73 @@
 
         <ImageView
             android:id="@+id/ivAlbumArt"
-            android:layout_width="22dp"
-            android:layout_height="22dp"
-            android:layout_marginEnd="8dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginEnd="9dp"
             android:contentDescription="Album Art"
             android:scaleType="centerCrop"
             android:src="@drawable/ic_stat_lyrics" />
 
-        <TextView
-            android:id="@+id/tvLyricLine"
-            android:layout_width="210dp"
+        <LinearLayout
+            android:layout_width="216dp"
             android:layout_height="wrap_content"
-            android:ellipsize="marquee"
-            android:gravity="center_vertical"
-            android:marqueeRepeatLimit="marquee_forever"
-            android:singleLine="true"
-            android:text="AquaNowBar 已就緒"
-            android:textColor="@color/aqua_text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvLyricLine"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="marquee"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:gravity="center_vertical"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:singleLine="true"
+                android:text="AquaNowBar 已就緒"
+                android:textColor="@color/aqua_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvSubLyric"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="marquee"
+                android:gravity="center_vertical"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:singleLine="true"
+                android:text=""
+                android:textColor="@color/aqua_text_secondary"
+                android:textSize="10.5sp"
+                android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/progressMusic"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:layout_marginTop="5dp"
+        android:max="1000"
+        android:progress="0"
+        android:progressBackgroundTint="#22FFFFFF"
+        android:progressTint="#FF4FC3F7" />
 
     <LinearLayout
         android:id="@+id/layoutControls"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="7dp"
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/tvTrackInfo"
-            android:layout_width="220dp"
+            android:layout_width="230dp"
             android:layout_height="wrap_content"
             android:layout_marginBottom="4dp"
             android:ellipsize="end"
@@ -79,7 +112,7 @@
                 android:id="@+id/btnPlayPause"
                 android:layout_width="40dp"
                 android:layout_height="34dp"
-                android:layout_marginHorizontal="14dp"
+                android:layout_marginHorizontal="16dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Play or Pause"
                 android:src="@drawable/ic_pause" />
@@ -91,6 +124,48 @@
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Next"
                 android:src="@drawable/ic_next" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnOffsetMinus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="-0.5s"
+                android:textColor="@color/aqua_text_primary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvOffsetValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="8dp"
+                android:paddingVertical="4dp"
+                android:text="對拍 -0.35s"
+                android:textColor="@color/aqua_text_secondary"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnOffsetPlus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="+0.5s"
+                android:textColor="@color/aqua_text_primary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>
