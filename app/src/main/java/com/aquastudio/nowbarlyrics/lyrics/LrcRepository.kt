@@ -12,44 +12,58 @@ import java.net.URLEncoder
 import kotlin.math.abs
 
 object LrcRepository {
+    const val BILINGUAL_DELIMITER = " ||| "
+
     private val cache = LruCache<String, List<LyricLine>>(200)
-    private const val MAX_DURATION_DIFF_MS = 8000L
+    private const val MAX_DURATION_DIFF_MS = 10000L
 
     private val JUNK_PATTERNS = listOf(
-        Regex("\\((?i)[^)]*(official|mv|music video|lyric|audio|live|ver\\.|version|remaster|feat\\.|ft\\.|full|hd|4k|歌詞|動態|純享|官方)[^)]*\\)"),
-        Regex("\\[(?i)[^\\]]*(official|mv|music video|lyric|audio|live|ver\\.|version|remaster|feat\\.|ft\\.|full|hd|4k|歌詞|動態|純享|官方)[^\\]]*\\]"),
-        Regex("（[^）]*）"),
+        Regex("《[^》]*》"),
+        Regex("「[^」]*」"),
         Regex("【[^】]*】"),
+        Regex("（[^）]*）"),
+        Regex("\\((?i)[^)]*(official|mv|music video|lyric|audio|live|ver\\.|version|remaster|feat\\.|ft\\.|full|hd|4k|歌詞|動態|純享|官方|主題曲|片尾曲|插曲)[^)]*\\)"),
+        Regex("\\[(?i)[^\\]]*(official|mv|music video|lyric|audio|live|ver\\.|version|remaster|feat\\.|ft\\.|full|hd|4k|歌詞|動態|純享|官方|主題曲|片尾曲|插曲)[^\\]]*\\]"),
         Regex("(?i)\\s+(feat\\.|ft\\.)\\s+.*$"),
         Regex("(?i)\\s*(official\\s*(music\\s*)?video|official\\s*audio|lyric\\s*video|mv)\\s*$")
     )
+
+    private val LRC_LINE_REGEX = Regex("^\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\](.*)$")
 
     suspend fun fetchSyncedLyrics(
         title: String,
         artist: String,
         durationMs: Long = 0L
     ): List<LyricLine> {
-        val cleanTitle = cleanTitleText(title)
-        val cleanArtist = cleanArtistText(artist)
-        if (cleanTitle.isEmpty()) return emptyList()
+        val cleanRawTitle = cleanTitleText(title)
+        val cleanRawArtist = cleanArtistText(artist)
+        if (cleanRawTitle.isEmpty()) return emptyList()
 
-        val splitTitle = extractSongPart(cleanTitle)
-        val effectiveTitle = if (splitTitle.isNotEmpty()) splitTitle else cleanTitle
+        val (splitArtist, splitTitle) = splitArtistAndTitle(cleanRawTitle)
+        val effectiveTitle = if (splitTitle.isNotEmpty()) stripAllParens(splitTitle) else stripAllParens(cleanRawTitle)
+        val effectiveArtist = when {
+            splitArtist.isNotEmpty() -> stripAllParens(splitArtist)
+            cleanRawArtist.isNotEmpty() -> stripAllParens(cleanRawArtist)
+            else -> ""
+        }
 
-        val key = "$cleanArtist|$effectiveTitle|${durationMs / 1000L}".lowercase()
+        if (effectiveTitle.isEmpty()) return emptyList()
+
+        val key = "$effectiveArtist|$effectiveTitle|${durationMs / 1000L}".lowercase()
         cache.get(key)?.let { return it }
 
-        val queryFull = if (cleanArtist.isNotEmpty()) "$effectiveTitle $cleanArtist" else effectiveTitle
+        val queryFull = if (effectiveArtist.isNotEmpty()) "$effectiveTitle $effectiveArtist" else effectiveTitle
 
         val fetched = withContext(Dispatchers.IO) {
-            fetchLrcLibExact(effectiveTitle, cleanArtist, durationMs)
+            fetchNetEase(queryFull, effectiveTitle, durationMs)
+                .ifEmpty { fetchLrcLibExact(effectiveTitle, effectiveArtist, durationMs) }
                 .ifEmpty { fetchLrcLibFuzzy(queryFull, effectiveTitle, durationMs) }
-                .ifEmpty { fetchNetEase(queryFull, effectiveTitle, durationMs) }
                 .ifEmpty { fetchKugou(queryFull, effectiveTitle, durationMs) }
                 .ifEmpty {
-                    if (cleanArtist.isNotEmpty()) {
+                    if (effectiveArtist.isNotEmpty()) {
                         fetchNetEase(effectiveTitle, effectiveTitle, durationMs)
                             .ifEmpty { fetchKugou(effectiveTitle, effectiveTitle, durationMs) }
+                            .ifEmpty { fetchLrcLibFuzzy(effectiveTitle, effectiveTitle, durationMs) }
                     } else {
                         emptyList()
                     }
@@ -66,8 +80,8 @@ object LrcRepository {
         candTitle: String,
         candDurationMs: Long
     ): Boolean {
-        val normTarget = normalizeForCompare(cleanTitleText(targetTitle))
-        val normCand = normalizeForCompare(cleanTitleText(candTitle))
+        val normTarget = normalizeForCompare(stripAllParens(cleanTitleText(targetTitle)))
+        val normCand = normalizeForCompare(stripAllParens(cleanTitleText(candTitle)))
         if (normTarget.isEmpty() || normCand.isEmpty()) return false
 
         val titleOk = when {
@@ -100,6 +114,13 @@ object LrcRepository {
         return result.replace(Regex("\\s{2,}"), " ").trim()
     }
 
+    private fun stripAllParens(raw: String): String {
+        return raw.replace(Regex("\\([^)]*\\)"), "")
+            .replace(Regex("\\[[^\\]]*\\]"), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    }
+
     private fun cleanArtistText(raw: String): String {
         return raw.replace(Regex("(?i)\\s*-\\s*topic$"), "")
             .replace(Regex("(?i)\\s*vevo$"), "")
@@ -107,15 +128,77 @@ object LrcRepository {
             .trim()
     }
 
-    private fun extractSongPart(title: String): String {
+    private fun splitArtistAndTitle(title: String): Pair<String, String> {
         val separators = listOf(" - ", " – ", " — ", "｜", " | ")
         for (sep in separators) {
             if (title.contains(sep)) {
                 val parts = title.split(sep).map { it.trim() }.filter { it.isNotEmpty() }
-                if (parts.size >= 2) return parts[1]
+                if (parts.size >= 2) {
+                    return parts[0] to parts[1]
+                }
             }
         }
-        return title
+        return "" to title
+    }
+
+    private fun mergeBilingualLrc(rawLrc: String, rawTrans: String): String {
+        if (rawTrans.isBlank()) return rawLrc
+        val transMap = linkedMapOf<Long, String>()
+        for (line in rawTrans.lines()) {
+            val match = LRC_LINE_REGEX.find(line.trim()) ?: continue
+            val min = match.groupValues[1].toLongOrNull() ?: continue
+            val sec = match.groupValues[2].toLongOrNull() ?: continue
+            val frac = match.groupValues[3]
+            val ms = when (frac.length) {
+                0 -> 0L
+                1 -> (frac.toLongOrNull() ?: 0L) * 100L
+                2 -> (frac.toLongOrNull() ?: 0L) * 10L
+                else -> (frac.take(3).toLongOrNull() ?: 0L)
+            }
+            val totalMs = min * 60_000L + sec * 1000L + ms
+            val text = match.groupValues[4].trim()
+            if (text.isNotEmpty()) {
+                transMap[totalMs] = text
+            }
+        }
+        if (transMap.isEmpty()) return rawLrc
+
+        val merged = StringBuilder()
+        for (line in rawLrc.lines()) {
+            val trimmed = line.trim()
+            val match = LRC_LINE_REGEX.find(trimmed)
+            if (match == null) {
+                merged.appendLine(line)
+                continue
+            }
+            val min = match.groupValues[1].toLongOrNull() ?: 0L
+            val sec = match.groupValues[2].toLongOrNull() ?: 0L
+            val frac = match.groupValues[3]
+            val ms = when (frac.length) {
+                0 -> 0L
+                1 -> (frac.toLongOrNull() ?: 0L) * 100L
+                2 -> (frac.toLongOrNull() ?: 0L) * 10L
+                else -> (frac.take(3).toLongOrNull() ?: 0L)
+            }
+            val totalMs = min * 60_000L + sec * 1000L + ms
+            val mainText = match.groupValues[4].trim()
+
+            val nearestTrans = transMap.entries
+                .minByOrNull { abs(it.key - totalMs) }
+                ?.takeIf { abs(it.key - totalMs) <= 450L }
+                ?.value
+
+            if (mainText.isNotEmpty() && !nearestTrans.isNullOrBlank() &&
+                !mainText.equals(nearestTrans, ignoreCase = true)
+            ) {
+                val tagEnd = trimmed.indexOf(']') + 1
+                val timeTag = trimmed.substring(0, tagEnd)
+                merged.appendLine("$timeTag$mainText$BILINGUAL_DELIMITER$nearestTrans")
+            } else {
+                merged.appendLine(trimmed)
+            }
+        }
+        return merged.toString()
     }
 
     private fun fetchLrcLibExact(
@@ -194,14 +277,14 @@ object LrcRepository {
                 }
                 val songId = song.optLong("id", -1L)
                 if (songId <= 0L) continue
-                val lrcUrl = "https://music.163.com/api/song/lyric?id=$songId&lv=1&kv=1&tv=-1"
+                val lrcUrl = "https://music.163.com/api/song/lyric?id=$songId&lv=1&kv=1&tv=1"
                 val lrcBody = httpGet(lrcUrl, referer = "https://music.163.com/") ?: continue
-                val rawLrc = JSONObject(lrcBody)
-                    .optJSONObject("lrc")
-                    ?.optString("lyric", "")
-                    .orEmpty()
+                val json = JSONObject(lrcBody)
+                val rawLrc = json.optJSONObject("lrc")?.optString("lyric", "").orEmpty()
+                val rawTrans = json.optJSONObject("tlyric")?.optString("lyric", "").orEmpty()
                 if (rawLrc.isNotBlank()) {
-                    val parsed = LrcParser.parse(rawLrc)
+                    val combined = mergeBilingualLrc(rawLrc, rawTrans)
+                    val parsed = LrcParser.parse(combined)
                     if (parsed.isNotEmpty()) return parsed
                 }
             }
@@ -272,7 +355,7 @@ object LrcRepository {
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
                 )
             } else {
-                setRequestProperty("User-Agent", "AquaNowBarLyrics/2.3 (Android)")
+                setRequestProperty("User-Agent", "AquaNowBarLyrics/3.0 (Android)")
             }
         }
         return try {
