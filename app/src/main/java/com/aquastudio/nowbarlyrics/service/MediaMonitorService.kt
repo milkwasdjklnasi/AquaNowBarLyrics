@@ -3,10 +3,12 @@ package com.aquastudio.nowbarlyrics.service
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
+import android.icu.text.Transliterator
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import com.aquastudio.nowbarlyrics.lyrics.LrcParser
@@ -36,11 +38,24 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
     private var currentAlbumArt: Bitmap? = null
     private var currentTrackFallback: String = ""
     private var currentLyrics: List<LyricLine> = emptyList()
+    private var currentIsJapanese: Boolean = false
     private var currentOffsetMs: Long = DEFAULT_OFFSET_MS
     private var syncJob: Job? = null
 
     private val offsetPrefs by lazy {
         getSharedPreferences("aqua_track_offsets", Context.MODE_PRIVATE)
+    }
+
+    private val s2tTransliterator: Transliterator? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                Transliterator.getInstance("Simplified-Traditional")
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
     }
 
     private val sessionsChangedListener =
@@ -121,6 +136,28 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         }
     }
 
+    private fun containsJapaneseKana(text: String): Boolean {
+        return text.any { ch ->
+            ch in '\u3040'..'\u309F' || ch in '\u30A0'..'\u30FF'
+        }
+    }
+
+    private fun toTraditional(text: String, skipIfJapanese: Boolean): String {
+        if (text.isBlank()) return text
+        if (skipIfJapanese && (currentIsJapanese || containsJapaneseKana(text))) {
+            return text
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                s2tTransliterator?.transliterate(text) ?: text
+            } catch (_: Exception) {
+                text
+            }
+        } else {
+            text
+        }
+    }
+
     private fun handleMetadata(metadata: MediaMetadata?) {
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty().trim()
@@ -133,6 +170,7 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
             currentDurationMs = 0L
             currentAlbumArt = null
             currentLyrics = emptyList()
+            currentIsJapanese = false
             LyricsStateBus.clear()
             return
         }
@@ -158,6 +196,7 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         currentDurationMs = durationMs
         currentTrackFallback = if (artist.isNotEmpty()) "$title · $artist" else title
         currentLyrics = emptyList()
+        currentIsJapanese = containsJapaneseKana(title) || containsJapaneseKana(artist)
         currentOffsetMs = offsetPrefs.getLong(trackKey, DEFAULT_OFFSET_MS)
 
         val playing = activeController?.playbackState?.state == PlaybackState.STATE_PLAYING
@@ -167,6 +206,12 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
             val fetched = LrcRepository.fetchSyncedLyrics(title, artist, durationMs)
             if (currentTrackKey == trackKey) {
                 currentLyrics = fetched
+                if (!currentIsJapanese) {
+                    currentIsJapanese = fetched.any { line ->
+                        val mainPart = line.toString().substringBefore(LrcRepository.BILINGUAL_DELIMITER)
+                        containsJapaneseKana(mainPart)
+                    }
+                }
                 refreshSyncLoop()
             }
         }
@@ -190,12 +235,15 @@ class MediaMonitorService : NotificationListenerService(), MediaControlHandler {
         progressPermille: Int
     ) {
         val nativeActive = LyricsStateBus.isNativeLyricActive()
-        val finalMain = if (nativeActive) {
+        val rawMain = if (nativeActive) {
             LyricsStateBus.state.value.displayText.ifBlank { text }
         } else {
             text
         }
-        val finalSub = if (nativeActive) "" else subText
+        val rawSub = if (nativeActive) "" else subText
+
+        val finalMain = toTraditional(rawMain, skipIfJapanese = true)
+        val finalSub = toTraditional(rawSub, skipIfJapanese = false)
 
         LyricsStateBus.update(
             text = finalMain,
